@@ -1,0 +1,110 @@
+@startuml CI_CD_Pipeline
+
+skinparam defaultFontName NanumGothic
+skinparam defaultFontSize 12
+
+title Butler CI/CD 파이프라인
+
+skinparam rectangle {
+    BackgroundColor<<aws>> LightYellow
+    BackgroundColor<<gitlab>> Orange
+    BackgroundColor<<jenkins>> LightBlue
+}
+
+actor "개발자" as Developer
+
+rectangle "GitLab" as GitLab <<gitlab>>
+
+rectangle "GitLab CI/CD" as GitLabCI {
+}
+
+rectangle "AWS Cloud" <<aws>> {
+
+    rectangle "Amazon ECR\n(Container Registry)" as ECR
+
+    rectangle "Jenkins" as Jenkins <<jenkins>>
+
+    rectangle "Amazon ECS\n(Fargate)" as ECS
+
+    rectangle "ECS on Fargate" {
+
+        rectangle "VPC" {
+
+            rectangle "Public Subnet" as PublicSubnet {
+                component "Application Load\nBalancer (ALB)" as ALB
+                component "NAT Gateway" as NAT
+                component "Frontend\nECS Task" as FrontendTask
+            }
+
+            rectangle "Private Subnet" as PrivateSubnet {
+                component "Backend\nECS Task" as BackendTask
+            }
+
+            component "Internet Gateway" as IGW
+        }
+
+        component "Frontend\nTarget Group\n(/* 경로)" as FrontendTG
+        component "Backend\nTarget Group\n(/api/* 경로)" as BackendTG
+
+        component "CloudWatch\n(로그 & 모니터링)" as CloudWatch
+        component "Secrets Manager\n(자격증명 관리)" as SecretsManager
+    }
+}
+
+' 워크플로우 연결
+Developer --> GitLab : "1. Code Push"
+GitLab --> GitLabCI : "2. Trigger Pipeline"
+GitLabCI --> ECR : "3. Lint, Test, Build\n& Push Image"
+ECR --> Jenkins : "4. 이미지 Push 완료"
+Jenkins --> ECS : "5. Deploy to ECS"
+
+' ECS 내부 연결
+ECS --> FrontendTG
+ECS --> BackendTG
+
+FrontendTG --> ALB
+BackendTG --> ALB
+
+ALB --> FrontendTask : "/* 라우팅"
+ALB --> BackendTask : "/api/* 라우팅"
+
+BackendTask --> BackendTG : "헬스체크"
+FrontendTask --> FrontendTG : "헬스체크"
+
+NAT --> BackendTask : "아웃바운드\n인터넷 액세스"
+IGW --> NAT : "인터넷 연결"
+IGW --> FrontendTask : "인바운드\n트래픽"
+
+CloudWatch --> BackendTask : "로그 수집"
+CloudWatch --> FrontendTask : "로그 수집"
+SecretsManager --> BackendTask : "환경 변수\n& 시크릿"
+
+note right of GitLabCI
+  GitLab CI/CD에서:
+  - 코드 린트
+  - 유닛 테스트 실행
+  - Docker 이미지 빌드
+  - ECR에 이미지 푸시
+end note
+
+note right of Jenkins
+  Jenkins에서:
+  - ECS 태스크 정의 업데이트
+  - 서비스 재배포 (롤링)
+  - 배포 상태 모니터링
+end note
+
+note bottom of ECS
+  ECS Fargate:
+  - 서버리스 컨테이너 실행
+  - Auto Scaling 지원
+  - 블루/그린 배포 가능
+end note
+
+note right of ALB
+  ALB 라우팅:
+  - /* → Frontend (React SPA)
+  - /api/* → Backend (FastAPI)
+end note
+
+@enduml

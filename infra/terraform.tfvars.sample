@@ -1,0 +1,14 @@
+# Google OAuth 2.0 설정
+google_client_id = "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com"
+google_client_secret = "YOUR_GOOGLE_CLIENT_SECRET"
+
+# JWT 시크릿 키
+jwt_secret_key = "YOUR_SUPER_SECRET_RANDOM_KEY_FOR_JWT_MINIMUM_32_CHARACTERS"
+# anthropic api 키
+anthropic_api_key = "YOUR_ANTHROPIC_API_KEY"
+
+# AWS 리전 설정 (선택사항 - 기본값: ap-northeast-2)
+# aws_region = "ap-northeast-2"
+
+# 프로젝트 이름 (선택사항 - 기본값: Butler)
+# project_name = "Butler"

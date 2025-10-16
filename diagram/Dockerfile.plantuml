@@ -1,0 +1,9 @@
+FROM plantuml/plantuml:latest
+
+USER root
+
+# 한글 폰트 설치
+RUN apt-get update && \
+    apt-get install -y fonts-nanum fonts-nanum-coding fonts-nanum-extra && \
+    fc-cache -fv && \
+    rm -rf /var/lib/apt/lists/*

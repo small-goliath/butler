@@ -1,0 +1,1 @@
+window.VITE_BACKEND_HOST = "__VITE_BACKEND_HOST__";

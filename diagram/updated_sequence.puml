@@ -1,0 +1,173 @@
+@startuml updated_sequence
+
+skinparam defaultFontName NanumGothic
+skinparam defaultFontSize 12
+
+title Butler - 인증, 스트리밍 쿼리 & 파일 업로드 플로우
+
+actor 사용자 as User
+participant "React 프론트엔드" as Frontend
+participant "FastAPI 백엔드" as Backend
+participant "Google OAuth" as OAuth
+participant "사용자 자격증명\n관리자" as CredMgr
+participant "LangChain 에이전트" as Agent
+participant "LLM 팩토리" as LLMFactory
+participant "LLM 프로바이더\n(Ollama/Claude/\nOpenAI/Gemini)" as LLM
+participant "HTTP MCP 클라이언트" as MCPClient
+participant "Redmine MCP\n(HTTP 서버)" as RedmineMCP
+participant "Google Drive MCP\n(HTTP 서버)" as DriveMCP
+participant "GitLab MCP\n(HTTP 서버)" as GitLabMCP
+participant "공유 볼륨\n(/tmp/shared)" as SharedVol
+participant "외부 API" as APIs
+
+== Google OAuth 인증 플로우 ==
+User -> Frontend: "Google 로그인" 클릭
+Frontend -> Backend: POST /api/auth/google-oauth-url
+Backend -> OAuth: OAuth URL 생성\n(Drive API 스코프)
+OAuth --> Backend: authorization_url
+Backend --> Frontend: OAuth URL
+Frontend -> User: OAuth 팝업 열기
+User -> OAuth: 지정된 도메인(현재는 gmail 만 사용 가능) 인증\n(Drive 액세스)
+OAuth -> Frontend: 인증 코드와 함께 리다이렉트
+Frontend -> Backend: POST /api/auth/google-callback\n{authorization_code}
+Backend -> OAuth: 토큰으로 코드 교환
+OAuth --> Backend: access_token & refresh_token
+Backend -> CredMgr: 암호화된 자격증명 저장\n(사용자별)
+CredMgr --> Backend: 성공
+Backend --> Frontend: JWT 액세스 토큰
+Frontend -> Frontend: JWT 저장 & 팝업 닫기
+
+== Redmine API 키 등록 ==
+User -> Frontend: Redmine API 키 입력
+Frontend -> Backend: POST /api/redmine-api-key\n{api_key} + JWT
+Backend -> Backend: JWT 검증 & 사용자 추출
+Backend -> CredMgr: 암호화된 API 키 저장\n(사용자별)
+CredMgr --> Backend: 성공
+Backend --> Frontend: 성공 응답
+
+== GitLab 토큰 등록 ==
+User -> Frontend: GitLab Personal Access Token 입력
+Frontend -> Backend: POST /api/gitlab-token\n{token} + JWT
+Backend -> Backend: JWT 검증 & 사용자 추출
+Backend -> CredMgr: 암호화된 토큰 저장\n(사용자별)
+CredMgr --> Backend: 성공
+Backend --> Frontend: 성공 응답
+
+== 스트리밍 쿼리 플로우 (파일 업로드 포함) ==
+User -> Frontend: 질문 입력\n+ 파일 첨부 (선택)
+Frontend -> Backend: POST /api/query-stream\n(multipart/form-data)\nquestion + file + JWT
+Backend -> Backend: JWT 검증 & 사용자 추출
+Backend -> Backend: /tmp/shared에 파일 저장\n(제공된 경우)
+Backend -> SharedVol: 업로드된 파일 쓰기
+SharedVol --> Backend: 파일 경로
+
+Backend -> Agent: ask_stream(question, user, file_info)
+Agent -> CredMgr: 사용자 자격증명 로드
+CredMgr --> Agent: 복호화된 자격증명
+
+== 도구 로딩 (동적 스키마) ==
+Agent -> MCPClient: 사용자별 도구 로드
+MCPClient -> RedmineMCP: POST /tools/list\n(X-Redmine-API-Key 헤더)
+RedmineMCP --> MCPClient: 도구 스키마 (JSON)
+MCPClient -> DriveMCP: POST /tools/list\n(X-Google-Credentials 헤더)
+DriveMCP --> MCPClient: 도구 스키마 (JSON)
+MCPClient -> GitLabMCP: POST /tools/list\n(PRIVATE-TOKEN 헤더)
+GitLabMCP --> MCPClient: 도구 스키마 (JSON)
+MCPClient -> MCPClient: inputSchema에서\nPydantic 모델 생성
+MCPClient --> Agent: LangChain StructuredTools
+
+== LLM 선택 & 스트리밍 ==
+Agent -> LLMFactory: LLM 인스턴스 가져오기\n(provider, model)
+LLMFactory --> Agent: LLM (Ollama/Claude/등)
+
+Agent -> LLM: 도구와 함께 프롬프트 스트리밍\n+ bind_tools()
+LLM --> Agent: 스트림: 생각 중...
+Agent --> Backend: {"type": "thought",\n"content": "..."}
+Backend --> Frontend: SSE: data: {...}
+Frontend -> User: 사고 과정 표시
+
+loop 도구 실행 (필요시)
+    LLM --> Agent: 도구 호출 요청
+    Agent --> Backend: {"type": "thought",\n"content": "도구 호출 중..."}
+    Backend --> Frontend: SSE: data: {...}
+
+    Agent -> MCPClient: call_tool(tool_name, args)
+
+    alt Redmine 도구 (예: redmine_upload)
+        MCPClient -> RedmineMCP: POST /tools/call\n{"name": "redmine_upload",\n"arguments": {"file_path": "..."}}
+        RedmineMCP -> SharedVol: /tmp/shared에서 파일 읽기
+        SharedVol --> RedmineMCP: 파일 내용
+        RedmineMCP -> APIs: Redmine REST API\n(파일 첨부)
+        APIs --> RedmineMCP: 업로드 결과
+        RedmineMCP --> MCPClient: 도구 결과 (JSON)
+    else Google Drive 도구 (예: upload_file)
+        MCPClient -> DriveMCP: POST /tools/call\n{"name": "upload_file",\n"arguments": {"file_path": "..."}}
+        DriveMCP -> SharedVol: /tmp/shared에서 파일 읽기
+        SharedVol --> DriveMCP: 파일 내용
+        DriveMCP -> APIs: Google Drive API v3\n(OAuth 자격증명)
+        APIs --> DriveMCP: 업로드 결과
+        DriveMCP --> MCPClient: 도구 결과 (JSON)
+    else GitLab 도구 (예: gitlab_get_commits)
+        MCPClient -> GitLabMCP: POST /tools/call\n{"name": "gitlab_get_commits",\n"arguments": {"project_id": "...",\n"since": "..."}}
+        GitLabMCP -> APIs: GitLab API v4\n(PRIVATE-TOKEN 헤더)
+        APIs --> GitLabMCP: 커밋 리스트
+        GitLabMCP --> MCPClient: 도구 결과 (JSON)
+    end
+
+    MCPClient --> Agent: 도구 실행 결과
+    Agent -> LLM: 도구 결과와 함께 계속
+    LLM --> Agent: 스트림: 처리 중...
+    Agent --> Backend: {"type": "thought",\n"content": "..."}
+    Backend --> Frontend: SSE: data: {...}
+end
+
+LLM --> Agent: 스트림: 최종 답변
+Agent --> Backend: {"type": "answer",\n"content": "..."}
+Backend --> Frontend: SSE: data: {...}
+Frontend -> User: 최종 답변 표시
+
+== 정리 ==
+Backend -> Backend: 백그라운드 작업 예약
+Backend -> SharedVol: 임시 파일 삭제\n(비동기 정리)
+SharedVol --> Backend: 정리 완료
+
+note over Backend, CredMgr
+  모든 자격증명은 SECRET_KEY로 암호화
+  CredentialsManager에 사용자별 저장
+  - Google: access_token, refresh_token
+  - Redmine: api_key
+  - GitLab: personal_access_token (read_api)
+end note
+
+note over MCPClient, GitLabMCP
+  HTTP/SSE 전송 (Docker 관리 없음)
+  - POST /tools/list: 사용 가능한 도구 가져오기
+  - POST /tools/call: 도구 실행
+  - HTTP 헤더를 통한 자격증명
+  - 동적 Pydantic 스키마 생성
+
+  GitLab MCP: 읽기 전용 (read_api scope)
+  - 커밋 히스토리 조회
+  - 프로젝트 정보 조회
+  - 쓰기 작업 불가
+end note
+
+note over SharedVol
+  Docker Compose 볼륨
+  - 모든 서비스에 마운트
+  - 경로: /tmp/shared
+  - 파일 업로드/다운로드에 사용
+  - 스트리밍 후 자동 정리
+end note
+
+note over LLMFactory
+  다중 프로바이더 지원:
+  - ollama (로컬 모델)
+  - claude (Anthropic API)
+  - openai (GPT 모델)
+  - gemini (Google Generative AI)
+
+  환경 변수: LLM_PROVIDER, LLM_MODEL
+end note
+
+@enduml

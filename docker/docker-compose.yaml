@@ -1,0 +1,102 @@
+services:
+  backend:
+    container_name: butler-backend
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    env_file:
+      - ./.env
+    environment:
+      - PROJECT_NAME=${PROJECT_NAME:-Butler}
+      - LOGGER_CONFIG_PATH=${LOGGER_CONFIG_PATH:-.config/logging.conf}
+      - FRONTEND_HOST=${FRONTEND_HOST:-http://localhost:5173}
+      - BACKEND_CORS_ORIGINS=${BACKEND_CORS_ORIGINS:-http://localhost:5173}
+      - LLM_HOST=${LLM_HOST:-http://10.32.3.155:11434}
+      - LLM_MODEL=${LLM_MODEL:-claude-3-5-sonnet-20241022}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.1}
+      - LLM_PROVIDER=${LLM_PROVIDER:-claude}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - REDMINE_HOST=${REDMINE_HOST}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
+      - GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI:-http://localhost:5173/oauth/callback}
+      - SECRET_KEY=${SECRET_KEY}
+      - ALGORITHM=${ALGORITHM:-HS256}
+      - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+    volumes:
+      - ../backend/.config:/app/.config:ro
+      - shared-temp:/tmp/shared
+    networks:
+      - butler-network
+    depends_on:
+      - mcp-redmine
+      - mcp-google-drive
+      - mcp-gitlab
+
+  frontend:
+    container_name: butler-frontend
+    build:
+      context: ..
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    environment:
+      - VITE_BACKEND_HOST=${VITE_BACKEND_HOST:-http://localhost:8000}
+    depends_on:
+      - backend
+    networks:
+      - butler-network
+
+  # Google Drive MCP 서버 (HTTP/SSE 서비스로 실행)
+  mcp-google-drive:
+    container_name: mcp-google-drive
+    build:
+      context: ../mcp/mcp-google-drive
+      dockerfile: Dockerfile
+    ports:
+      - "8082:8080"
+    volumes:
+      - shared-temp:/tmp/shared
+    networks:
+      - butler-network
+    restart: unless-stopped
+
+  # Redmine MCP 서버 (HTTP/SSE 서비스로 실행)
+  mcp-redmine:
+    container_name: mcp-redmine
+    build:
+      context: ../mcp/mcp-redmine
+      dockerfile: Dockerfile
+    ports:
+      - "8081:8080"
+    environment:
+      - REDMINE_URL=${REDMINE_HOST}
+    volumes:
+      - shared-temp:/tmp/shared
+    networks:
+      - butler-network
+    restart: unless-stopped
+
+  # GitLab MCP 서버 (HTTP/SSE 서비스로 실행)
+  mcp-gitlab:
+    container_name: mcp-gitlab
+    build:
+      context: ../mcp/mcp-gitlab
+      dockerfile: Dockerfile
+    ports:
+      - "8083:8080"
+    environment:
+      - GITLAB_HOST=${GITLAB_HOST}
+    networks:
+      - butler-network
+    restart: unless-stopped
+
+volumes:
+  shared-temp:
+    driver: local
+
+networks:
+  butler-network:
+    driver: bridge

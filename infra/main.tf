@@ -1,0 +1,8 @@
+# AWS 프로바이더 설정
+provider "aws" {
+  region = var.aws_region
+}
+
+data "aws_availability_zones" "available" {
+  state = "available"
+}

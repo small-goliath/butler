@@ -1,0 +1,40 @@
+[project]
+name = "mcp-gitlab"
+version = "2025.10.05.000000"
+description = "A MCP server that connects to GitLab for commit history analysis"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.28.1",
+    "mcp[cli]>=1.3.0",
+    "pyyaml>=6.0.2",
+    "fastapi>=0.104.0",
+    "uvicorn>=0.24.0",
+]
+authors = [
+  { name="small-golliath" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+license-files = ["LICENSE"]
+packages = [
+    {include = "mcp_gitlab"}
+]
+
+[project.scripts]
+mcp-gitlab = "mcp_gitlab.server:main"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+package = true
+
+[dependency-groups]
+dev = [
+    "build>=1.2.2.post1",
+    "hatchling>=1.27.0",
+]

@@ -1,0 +1,173 @@
+@startuml updated_architecture
+
+!define RECTANGLE class
+!theme aws-orange
+
+skinparam defaultFontName NanumGothic
+skinparam defaultFontSize 12
+
+title Butler - 시스템 아키텍처
+
+skinparam backgroundColor #F8F9FA
+skinparam componentStyle rectangle
+
+package "클라이언트 계층" {
+  [웹 브라우저] as browser
+}
+
+package "프론트엔드 계층" {
+  [React 앱\n+ TypeScript\n+ Vite\n+ Bootstrap] as frontend
+  note right of frontend
+    기능:
+    - Server-Sent Events (SSE)
+    - 파일 업로드 지원
+    - 스트리밍 응답
+    - OAuth 콜백 핸들러
+  end note
+
+  [Google OAuth 팝업] as oauth_popup
+}
+
+package "백엔드 계층" {
+  [FastAPI 서버\n+ OAuth 2.0 인증\n+ JWT 토큰\n+ CORS 미들웨어\n+ 사용자 자격증명 관리자] as backend
+
+  note right of backend
+    주요 엔드포인트:
+    - POST /api/query (레거시)
+    - POST /api/query-stream (SSE)
+    - POST /api/auth/google
+    - POST /api/auth/google-oauth-url
+    - POST /api/auth/google-callback
+    - POST /api/redmine-api-key
+    - POST /api/gitlab-token
+  end note
+
+  [LangChain 에이전트 서비스\n+ Tool Calling Agent\n+ Chat Prompt Template\n+ Agent Executor\n+ 스트리밍 지원] as agent
+
+  [LLM 팩토리\n+ 다중 프로바이더 지원\n+ 동적 구성] as llm_factory
+
+  [HTTP MCP 클라이언트\n+ RESTful API 호출\n+ 동적 도구 로딩\n+ Pydantic 스키마 생성] as mcp_client
+
+  note left of mcp_client
+    HTTP/SSE 전송:
+    - Docker 컨테이너 관리 없음
+    - RESTful API 호출
+    - 동적 스키마 파싱
+    - 헤더를 통한 사용자별 자격증명
+  end note
+
+  note left of llm_factory
+    지원 프로바이더:
+    - ollama (기본값)
+    - claude (claude-3-5-sonnet)
+    - openai (gpt-4)
+    - gemini (gemini-pro)
+
+    환경 변수:
+    - LLM_PROVIDER
+    - LLM_MODEL
+    - LLM_TEMPERATURE
+  end note
+}
+
+package "MCP 계층 (HTTP/SSE)" as mcp_layer {
+  [Redmine MCP 서버\n+ FastAPI HTTP 서버\n+ 일감 관리\n+ 파일 업로드/다운로드\n+ OpenAPI 스펙] as redmine_mcp
+
+  note right of redmine_mcp
+    도구:
+    - redmine_request
+    - redmine_paths_list
+    - redmine_paths_info
+    - redmine_upload (file_path/hex)
+    - redmine_download
+  end note
+
+  [Google Drive MCP 서버\n+ FastAPI HTTP 서버\n+ 파일 작업\n+ OAuth 토큰 관리\n+ 검색 & 업로드/다운로드] as gdrive_mcp
+
+  note right of gdrive_mcp
+    도구:
+    - list_drive_files
+    - get_file_info
+    - download_file
+    - upload_file (file_path/hex)
+    - create_folder
+    - delete_file
+    - share_file
+  end note
+
+  [GitLab MCP 서버\n+ FastAPI HTTP 서버\n+ 커밋 히스토리 조회\n+ 읽기 전용] as gitlab_mcp
+
+  note right of gitlab_mcp
+    도구 (읽기 전용):
+    - gitlab_list_projects
+    - gitlab_get_commits
+    - gitlab_get_commit
+    - gitlab_get_commit_diff
+    - gitlab_get_branches
+    - gitlab_get_tags
+    - gitlab_get_contributors
+  end note
+}
+
+package "LLM 프로바이더" as LLM_provider {
+  [Ollama 서버\n+ 로컬 모델\n+ Tool Calling] as ollama
+  [Claude API\n+ Anthropic\n+ 스트리밍] as claude
+  [OpenAI API\n+ GPT 모델] as openai
+  [Google Gemini\n+ Generative AI] as gemini
+}
+
+package "외부 서비스" as extern {
+  [Google OAuth 2.0] as google_oauth
+  [Google Drive API] as gdrive_api
+  [Redmine API] as redmine_api
+  [GitLab API] as gitlab_api
+}
+
+package "공유 리소스" {
+  [Docker 볼륨\n+ 공유 임시 파일\n+ /tmp/shared] as shared_volume
+
+  note right of shared_volume
+    Docker Compose 볼륨:
+    - 모든 서비스에 마운트
+    - 경로: /tmp/shared
+    - 파일 업로드/다운로드에 사용
+    - 스트리밍 후 자동 정리
+  end note
+}
+
+' 사용자 상호작용
+browser --> frontend : HTTP/HTTPS
+
+' 인증 플로우
+frontend --> oauth_popup : OAuth 로그인 플로우
+oauth_popup --> backend : 인증 코드
+backend --> google_oauth : 토큰 교환\n(Drive API 스코프)
+
+' 채팅 & 스트리밍 쿼리 플로우
+frontend --> backend : POST /api/query-stream\n(multipart/form-data)
+note on link
+  지원:
+  - 텍스트 질문
+  - 파일 첨부
+end note
+
+backend --> agent
+agent --> mcp_client : call_tool(tool_name, args)
+
+' 파일 업로드 플로우
+backend --> shared_volume : 임시 파일 저장
+shared_volume --> redmine_mcp : 파일 읽기 (file_path)
+shared_volume --> gdrive_mcp : 파일 읽기 (file_path)
+
+' MCP에서 외부 서비스로
+mcp_client --> mcp_layer
+mcp_layer --> extern
+
+' LLM 통합
+agent --> llm_factory : LLM 인스턴스 가져오기
+llm_factory --> LLM_provider
+llm_factory --> agent : 도구 호출 & 스트리밍 응답
+
+backend --> shared_volume : 임시 파일 삭제\n(백그라운드 작업)
+
+@enduml

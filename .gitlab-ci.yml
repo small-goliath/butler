@@ -1,0 +1,157 @@
+stages:
+  - lint
+  - test
+  - build
+  - deploy
+
+variables:
+  GITLAB_FRONTEND_IMAGE: $CI_REGISTRY_IMAGE/frontend:$CI_COMMIT_SHORT_SHA
+  GITLAB_BACKEND_IMAGE: $CI_REGISTRY_IMAGE/backend:$CI_COMMIT_SHORT_SHA
+
+  ECR_FRONTEND_IMAGE: $ECR_REGISTRY_URL/butler/frontend:$CI_COMMIT_SHORT_SHA
+  ECR_BACKEND_IMAGE: $ECR_REGISTRY_URL/butler/backend:$CI_COMMIT_SHORT_SHA
+  ECR_MCP_GDRIVE_IMAGE: $ECR_REGISTRY_URL/butler/mcp-google-drive:$CI_COMMIT_SHORT_SHA
+  ECR_MCP_REDMINE_IMAGE: $ECR_REGISTRY_URL/butler/mcp-redmine:$CI_COMMIT_SHORT_SHA
+  ECR_MCP_GITLAB_IMAGE: $ECR_REGISTRY_URL/butler/mcp-gitlab:$CI_COMMIT_SHORT_SHA
+
+  ECR_FRONTEND_IMAGE_LATEST: $ECR_REGISTRY_URL/butler/frontend:latest
+  ECR_BACKEND_IMAGE_LATEST: $ECR_REGISTRY_URL/butler/backend:latest
+  ECR_MCP_GDRIVE_IMAGE_LATEST: $ECR_REGISTRY_URL/butler/mcp-google-drive:latest
+  ECR_MCP_REDMINE_IMAGE_LATEST: $ECR_REGISTRY_URL/butler/mcp-redmine:latest
+  ECR_MCP_GITLAB_IMAGE_LATEST: $ECR_REGISTRY_URL/butler/mcp-gitlab:latest
+
+.frontend_setup:
+  before_script:
+    - cd frontend
+    - npm install
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - frontend/node_modules/
+    policy: pull-push
+
+.backend_setup:
+  before_script:
+    - cd backend
+    - python -m venv .venv
+    - source .venv/bin/activate
+    - pip install -r requirements.txt
+  cache:
+    key:
+      files:
+        - backend/requirements.txt
+    paths:
+      - backend/.venv/
+    policy: pull-push
+
+# --- LINT ---
+lint-frontend:
+  stage: lint
+  image: node:24.3.0-slim
+  tags:
+    - frontend
+  extends: .frontend_setup
+  script:
+    - npm run lint
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_PIPELINE_SOURCE == 'push'
+
+lint-backend:
+  stage: lint
+  image: python:3.13-slim
+  tags:
+    - backend
+  extends: .backend_setup
+  script:
+    - ruff check .
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_PIPELINE_SOURCE == 'push'
+
+# --- TEST ---
+test-frontend:
+  stage: test
+  image: node:24.3.0-slim
+  tags:
+    - frontend
+  extends: .frontend_setup
+  cache:
+    policy: pull
+  script:
+    - npm run test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_PIPELINE_SOURCE == 'push'
+
+test-backend:
+  stage: test
+  image: python:3.13-slim
+  tags:
+    - backend
+  extends: .backend_setup
+  cache:
+    policy: pull
+  script:
+    - pytest
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
+    - if: $CI_PIPELINE_SOURCE == 'push'
+
+# --- BUILD FRONTEND ---
+build-frontend:
+  stage: build
+  image: node:24.3.0-slim
+  tags:
+    - build-jobs
+  script:
+    - echo "Building frontend application..."
+    - cd frontend
+    - npm install
+    - npm run build
+  artifacts:
+    paths:
+      - frontend/dist/
+    expire_in: 1 hour
+
+# --- BUILD AND PUSH IMAGES ---
+build-and-push-images:
+  stage: deploy
+  image: docker:latest
+  services:
+    - docker:dind
+  tags:
+    - build-jobs
+  needs:
+    - build-frontend
+  before_script:
+    - echo "Logging into AWS ECR..."
+    - apk add --no-cache aws-cli
+    - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY_URL
+    - echo "Setting up Docker buildx..."
+    - docker buildx create --use
+  script:
+    # Backend
+    - echo "Building and pushing backend image for amd64 without cache..."
+    - docker buildx build --no-cache --platform linux/amd64 -f backend/Dockerfile -t $ECR_BACKEND_IMAGE -t $ECR_BACKEND_IMAGE_LATEST --push .
+
+    # Frontend
+    - echo "Building and pushing frontend image for amd64..."
+    - docker buildx build --platform linux/amd64 -f frontend/Dockerfile -t $ECR_FRONTEND_IMAGE -t $ECR_FRONTEND_IMAGE_LATEST --push .
+
+    # MCP Google Drive
+    - echo "Building and pushing MCP Google Drive image for amd64..."
+    - docker buildx build --platform linux/amd64 -f mcp/mcp-google-drive/Dockerfile -t $ECR_MCP_GDRIVE_IMAGE -t $ECR_MCP_GDRIVE_IMAGE_LATEST --push ./mcp/mcp-google-drive
+
+    # MCP Redmine
+    - echo "Building and pushing MCP Redmine image for amd64..."
+    - docker buildx build --platform linux/amd64 -f mcp/mcp-redmine/Dockerfile -t $ECR_MCP_REDMINE_IMAGE -t $ECR_MCP_REDMINE_IMAGE_LATEST --push ./mcp/mcp-redmine
+
+    # MCP GitLab
+    - echo "Building and pushing MCP GitLab image for amd64..."
+    - docker buildx build --platform linux/amd64 -f mcp/mcp-gitlab/Dockerfile -t $ECR_MCP_GITLAB_IMAGE -t $ECR_MCP_GITLAB_IMAGE_LATEST --push ./mcp/mcp-gitlab
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
